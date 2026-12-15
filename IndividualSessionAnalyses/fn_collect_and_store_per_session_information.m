@@ -22,7 +22,7 @@ function [ session_info_struct, session_info_struct_version ] = fn_collect_and_s
 summary_suffix = 'session_summary';
 % to allow automatic updates for newer versions with more fields or error
 % corrections add the version number...
-session_info_struct_version = '6'; % 20260907: was 4, update so we do not overwrite the existing table or its users...
+session_info_struct_version = '8'; % 20260922: ephys_HitTrials / ephys_AbortedTrials before Hit/Abort; was 7
 
 [logfile_path, logfile_name, log_file_ext] = fileparts(cur_session_logfile_fqn);
 % find the canonical session ID
@@ -197,6 +197,12 @@ if isfolder(fullfile(logfile_path, 'TDT'))
 
 	GoodChannelMapNum2String = '';
 	SCP_dir_struct = dir(fullfile(logfile_path, 'TDT', 'SCP_DAG*'));
+	if ~isempty(SCP_dir_struct)
+		% keep dirs only; drop EXCLUDE. prefix and .EXCLUDE suffix tanks
+		keep_ldx = [SCP_dir_struct.isdir] ...
+			& cellfun(@(n) isempty(regexpi(n, '^exclude\.', 'once')) && isempty(regexpi(n, '\.exclude$', 'once')), {SCP_dir_struct.name});
+		SCP_dir_struct = SCP_dir_struct(keep_ldx);
+	end
 	%SCP_dir_struct = dir(fullfile(logfile_path, 'TDT'));
 	if ~isempty(SCP_dir_struct)
 		TankID_list = {SCP_dir_struct(:).name}';
@@ -314,7 +320,7 @@ if isfolder(fullfile(logfile_path, 'TDT'))
 
 
 				% only report the last not excluded good_channel_map
-				if isempty(regexpi(cur_Tank_ID, '^exclude.', 'match'))
+				if isempty(regexpi(cur_Tank_ID, '^exclude\.', 'once')) && isempty(regexpi(cur_Tank_ID, '\.exclude$', 'once'))
 					GoodChannelMapNum2String = num2str(good_channel_map');
 				end
 			end
@@ -352,6 +358,37 @@ end
 
 session_struct.ABgo_only_session = ABgo_only_session;
 
+% TODO(merged TDT): SEV hull is one interval. After tank-merge/attach exists,
+% replace coverage.intervals with real ADC spans (tdt_ccf_segment_table /
+% EventIDE equivalent). Internal coffee-break / dead-tank gaps must NOT count
+% as covered trials. See Ephys PLAN_merged_TDT_ephys_coverage.md.
+% Do not use mergedir concat cumsum as analysis coverage.
+ephys_covered_trial_idx = [];
+set_ephys_counts_to_nan = 1;	% helper missing or conversion failed -> NaN; no SEV -> 0
+if (exist('fn_get_session_ephys_coverage_in_behaviour_time', 'file') == 2)
+	try
+		ephys_coverage = fn_get_session_ephys_coverage_in_behaviour_time(logfile_path, processed_session_id, report_struct);
+		if (ephys_coverage.ok) && (ephys_coverage.has_ephys)
+			set_ephys_counts_to_nan = 0;
+			ephys_covered_trial_idx = ephys_coverage.ephys_covered_trial_idx;
+		elseif (ephys_coverage.ok) && ~(ephys_coverage.has_ephys)
+			set_ephys_counts_to_nan = 0;
+			ephys_covered_trial_idx = [];
+		else
+			disp([mfilename, ': WARNING ephys coverage conversion failed (', ephys_coverage.fail_reason, '); ephys_HitTrials/ephys_AbortedTrials set to NaN']);
+		end
+	catch ephys_coverage_err
+		disp([mfilename, ': WARNING ephys coverage helper threw: ', ephys_coverage_err.message]);
+		disp([mfilename, ': ephys_HitTrials/ephys_AbortedTrials set to NaN for this session.']);
+	end
+else
+	disp([mfilename, ': WARNING fn_get_session_ephys_coverage_in_behaviour_time was not found on the MATLAB path.']);
+	disp([mfilename, ': Add these folders to the path, then re-run:']);
+	disp([mfilename, ':   <Ephys>/analysis_code/TDThelper']);
+	disp([mfilename, ':   <Ephys>/analysis_code/data_handling']);
+	disp([mfilename, ': (TDT SDK is pulled in by the helper if needed; SessionDataAnalysis timing helpers are already this folder.)']);
+	disp([mfilename, ': ephys_HitTrials/ephys_AbortedTrials set to NaN for this session.']);
+end
 
 % get trial numbers
 % find the subsets of subject side combination pairs and trial types and shuffled/blocked
@@ -452,6 +489,13 @@ for i_subject_side_combination = 1 : length(subject_side_combination_list)
 			% outcome (rewarded versus aborted) combined for both sides
 			cur_rewarded_trials_idx = intersect(TrialSets.ByOutcome.REWARD, cur_trial_idx);
 			cur_aborted_trials_idx = intersect(TrialSets.ByOutcome.ABORT, cur_trial_idx);
+			if (set_ephys_counts_to_nan)
+				cue_randomization_combination_struct.ephys_HitTrials = NaN;
+				cue_randomization_combination_struct.ephys_AbortedTrials = NaN;
+			else
+				cue_randomization_combination_struct.ephys_HitTrials = length(intersect(cur_rewarded_trials_idx, ephys_covered_trial_idx));
+				cue_randomization_combination_struct.ephys_AbortedTrials = length(intersect(cur_aborted_trials_idx, ephys_covered_trial_idx));
+			end
 			cue_randomization_combination_struct.HitTrials = length(cur_rewarded_trials_idx);
 			cue_randomization_combination_struct.AbortedTrials = length(cur_aborted_trials_idx);
 			% SideA
@@ -851,7 +895,7 @@ end
 
 % report these veridically
 total_string_fields = {'session_ID', 'sort_key_string', 'version', 'date', 'time', 'Analysed', 'TankID_list', 'EPhysRecorded', 'EPhysClustered', 'Session_dir'};
-total_aggregate_fields =     {'HitTrials', 'AbortedTrials', 'HitTrials_A', 'AbortedTrials_A', 'HitTrials_B', 'AbortedTrials_B', 'EarnedRewardPulses_A', 'EarnedRewardPulses_B'};
+total_aggregate_fields =     {'ephys_HitTrials', 'ephys_AbortedTrials', 'HitTrials', 'AbortedTrials', 'HitTrials_A', 'AbortedTrials_A', 'HitTrials_B', 'AbortedTrials_B', 'EarnedRewardPulses_A', 'EarnedRewardPulses_B'};
 
 session_info_struct_fieldlist = fieldnames(session_info_struct(end));
 total_session_info_struct = struct();
@@ -872,7 +916,13 @@ for i_field = 1 : length(session_info_struct_fieldlist)
 		end
 		if isnumeric(session_info_struct(end).(cur_field))
 			%report the sum
-			total_session_info_struct.(cur_field) = sum([session_info_struct(:).(cur_field)], 'omitnan');	
+			tmp_field_vals = [session_info_struct(:).(cur_field)];
+			if ismember(cur_field, {'ephys_HitTrials', 'ephys_AbortedTrials'}) && all(isnan(tmp_field_vals))
+				% omitnan would turn all-NaN into 0
+				total_session_info_struct.(cur_field) = NaN;
+			else
+				total_session_info_struct.(cur_field) = sum(tmp_field_vals, 'omitnan');
+			end
 		end
 		if islogical(session_info_struct(end).(cur_field))
 			%report the sum
